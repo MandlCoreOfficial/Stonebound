@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,viewport-fit=cover">
 <title>Stonebound: The Master Stick | MandlCore</title>
 <meta name="description" content="Stonebound is a free pixel adventure. Take up an old stick, win seven magic stones, free the behemoths and face the Hollow King.">
 <link rel="canonical" href="https://mandlcoreofficial.github.io/Stonebound/">
@@ -15,7 +15,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-  #scr { position: absolute; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges; cursor: crosshair; }
+  #scr { position: fixed; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges; cursor: crosshair; }
 </style>
 </head>
 <body>
@@ -241,6 +241,121 @@ const Font = (() => {
 })();
 
 ;
+// ---- js/touch.js ----
+'use strict';
+// Phone and tablet controls: a thumb stick on the left, buttons on the right, and direct taps in menus.
+// They appear when somebody really touches the screen (or at once on a phone) and go away on a key press, a mouse click
+// or a gamepad button, because laptops with a touchscreen say "touch" even when they are used with the keyboard.
+const Touch = {
+  on: false, held: new Set(), hits: new Set(), x: 0, y: 0, mode: '', at: -1e9, cfg: null, root: null, pts: new Map(), els: {},
+  init(cfg) {
+    this.cfg = cfg;
+    const css = document.createElement('style');
+    css.textContent = `html,body{touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+input,textarea{-webkit-user-select:text;user-select:text}
+#touch{--u:clamp(42px,14.5vmin,84px);position:fixed;inset:0;z-index:5;display:none;pointer-events:none;font:700 calc(var(--u)*.25)/1 ${cfg.font}}
+#touch.on{display:block}
+#touch>*{position:absolute;box-sizing:border-box}
+#touch .b{display:flex;align-items:center;justify-content:center;border-radius:50%;border:2px solid rgba(255,240,200,.55);background:rgba(20,14,32,.42);color:#fff4d8;text-shadow:0 1px 2px #000;opacity:0;visibility:hidden}
+#touch .b.show{opacity:1;visibility:visible;pointer-events:auto}
+#touch .b.down{background:rgba(255,220,130,.55)}
+#touch .b.sq{border-radius:10px;font-size:calc(var(--u)*.22)}
+#touch .stick{width:calc(var(--u)*2.2);height:calc(var(--u)*2.2);margin:calc(var(--u)*-1.1) 0 0 calc(var(--u)*-1.1);border-radius:50%;border:2px solid rgba(255,240,200,.35);background:rgba(20,14,32,.25)}
+#touch .stick i{position:absolute;left:50%;top:50%;width:calc(var(--u)*.95);height:calc(var(--u)*.95);margin:calc(var(--u)*-.475) 0 0 calc(var(--u)*-.475);border-radius:50%;background:rgba(255,240,200,.45)}
+#touch:not(.play) .stick{display:none}
+#touch .turn{left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 14px);text-align:center;color:#cfc4e6;font-weight:400;display:none}
+@media (orientation:portrait){#touch .turn{display:block}}`;
+    document.head.appendChild(css);
+    const root = this.root = document.createElement('div'); root.id = 'touch';
+    const px = v => `calc(var(--u)*${v})`, side = (s, v) => `calc(env(safe-area-inset-${s},0px) + var(--u)*${v})`;
+    for (const b of cfg.buttons) {
+      const e = this.els[b.id] = document.createElement('div');
+      e.className = 'b' + (b.sq ? ' sq' : ''); e.dataset.t = b.id; e.textContent = b.label;
+      e.style.width = px(b.w || b.s); e.style.height = px(b.s);
+      if (b.r != null) e.style.right = side('right', b.r); else e.style.left = side('left', b.l);
+      if (b.b != null) e.style.bottom = side('bottom', b.b); else e.style.top = b.top != null ? side('top', b.top) : b.y;
+      root.appendChild(e);
+    }
+    this.stickEl = document.createElement('div'); this.stickEl.className = 'stick'; this.stickEl.innerHTML = '<i></i>'; root.appendChild(this.stickEl);
+    const turn = document.createElement('div'); turn.className = 'turn'; turn.textContent = 'Turn your phone sideways for a bigger picture'; root.appendChild(turn);
+    document.body.appendChild(root); this.rest();
+    const form = e => e.target && e.target.closest && e.target.closest('input,textarea' + (cfg.form ? ',' + cfg.form : ''));
+    // the browser turns a touch into a mouse click as well: stop that, or every tap would also swing
+    for (const n of ['touchstart', 'touchmove', 'touchend']) document.addEventListener(n, e => { if (!form(e) && e.cancelable) e.preventDefault(); }, { passive: false });
+    addEventListener('pointerdown', e => {
+      if (e.pointerType !== 'touch') { if (e.pointerType === 'mouse') this.off(); return; }
+      this.at = performance.now(); if (!this.on) this.set(true);
+      if (!form(e)) this.down(e);
+    }, true);
+    addEventListener('pointermove', e => { const p = this.pts.get(e.pointerId); if (p) this.move(p, e); }, true);
+    const up = e => { if (e.pointerType === 'touch') { this.at = performance.now(); cfg.wake(); } const p = this.pts.get(e.pointerId); if (p) { this.pts.delete(e.pointerId); this.up(p, e.type === 'pointerup'); } };
+    addEventListener('pointerup', up, true); addEventListener('pointercancel', up, true);
+    addEventListener('keydown', e => { if (!form(e)) this.off(); }, true);
+    addEventListener('blur', () => this.clear()); addEventListener('resize', () => { this.rest(); });
+    document.addEventListener('fullscreenchange', () => this.sync());
+    if (matchMedia('(hover: none) and (pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches) this.set(true);
+  },
+  ghost() { return performance.now() - this.at < 900; }, // is this mouse event only the echo of a touch?
+  set(v) { this.on = v; this.root.classList.toggle('on', v); this.clear(); this.sync(); this.cfg.changed && this.cfg.changed(v); },
+  off() { if (this.on) this.set(false); },
+  clear() { this.pts.clear(); this.held.clear(); this.hits.clear(); this.x = this.y = 0; for (const k in this.els) this.els[k].classList.remove('down'); this.rest(); },
+  u() { return this.stickEl.offsetWidth / 2.2 || 56; },
+  rest() { if (!this.root) return; const s = this.stickEl.style; s.left = 'calc(env(safe-area-inset-left,0px) + var(--u)*1.7)'; s.top = 'calc(100% - var(--u)*1.75)'; this.stickEl.firstChild.style.transform = ''; },
+  canStick(x, y) { return x < innerWidth * .46 && y > innerHeight * (innerHeight > innerWidth ? .5 : .28); },
+  down(e) {
+    const x = e.clientX, y = e.clientY, b = e.target.closest && e.target.closest('#touch .b');
+    const p = { x0: x, y0: y, x, y, t: performance.now(), mode: this.mode, sx: x, sy: y };
+    this.pts.set(e.pointerId, p);
+    if (b) {
+      p.btn = b.dataset.t; b.classList.add('down');
+      if (p.btn !== 'full') { this.held.add(p.btn); this.hits.add(p.btn); }
+      return;
+    }
+    if (this.canStick(x, y) && ![...this.pts.values()].some(q => q.stick)) { p.stick = true; if (this.mode === 'play') this.place(p); }
+  },
+  place(p) { const s = this.stickEl.style; s.left = p.x0 + 'px'; s.top = p.y0 + 'px'; },
+  move(p, e) {
+    p.x = e.clientX; p.y = e.clientY;
+    if (p.stick) {
+      const m = this.u() * .75, dx = p.x - p.x0, dy = p.y - p.y0, d = Math.hypot(dx, dy);
+      if (d > m) { p.x0 += dx * (1 - m / d); p.y0 += dy * (1 - m / d); } // the base follows a thumb that slides far
+      const k = Math.min(1, d / m), out = k < .22 ? 0 : Math.min(1, k / .7), a = Math.atan2(dy, dx);
+      p.vx = Math.cos(a) * out; p.vy = Math.sin(a) * out;
+      if (this.mode === 'play') { this.x = p.vx; this.y = p.vy; this.place(p); this.stickEl.firstChild.style.transform = `translate(${Math.cos(a) * k * m}px,${Math.sin(a) * k * m}px)`; }
+    }
+    if (p.mode === 'menu' && this.mode === 'menu' && !p.btn) {
+      const dx = p.x - p.sx, dy = p.y - p.sy;
+      if (Math.abs(dy) > 26 && Math.abs(dy) > Math.abs(dx)) { p.swiped = true; p.sy = p.y; p.sx = p.x; this.cfg.swipe(dy > 0 ? 'up' : 'down'); }
+      else if (Math.abs(dx) > 60 && !p.swiped) { p.swiped = true; p.sx = p.x; p.sy = p.y; this.cfg.swipe(dx < 0 ? 'right' : 'left'); }
+    }
+  },
+  up(p, real) {
+    if (p.btn) {
+      this.els[p.btn].classList.remove('down');
+      if (![...this.pts.values()].some(q => q.btn === p.btn)) this.held.delete(p.btn);
+      if (p.btn === 'full' && real) this.full();
+      return;
+    }
+    if (p.stick) { this.x = this.y = 0; this.rest(); }
+    if (real && p.mode === 'menu' && this.mode === 'menu' && !p.swiped && performance.now() - p.t < 700) this.cfg.tap(p.x, p.y);
+  },
+  canFull() { const d = document.documentElement; return !!(d.requestFullscreen && document.fullscreenEnabled !== false) && !document.fullscreenElement; },
+  full() { try { Promise.resolve(document.documentElement.requestFullscreen()).then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape')).catch(() => { }); } catch (e) { } },
+  // called on every step of the game: shows the buttons that fit what is happening
+  sync() {
+    if (!this.on || !this.cfg) return;
+    const m = this.cfg.mode();
+    if (m !== this.mode) {
+      this.mode = m; this.held.clear(); this.x = this.y = 0; this.root.className = 'on ' + m;
+      for (const p of this.pts.values()) { if (p.btn) this.els[p.btn].classList.remove('down'); if (p.stick && m === 'play') { this.place(p); this.x = p.vx || 0; this.y = p.vy || 0; } }
+    }
+    for (const b of this.cfg.buttons) {
+      const v = b.id === 'full' ? m === 'menu' && b.show(m) && this.canFull() : b.show ? b.show(m) : m === 'play', e = this.els[b.id];
+      if (e._v !== v) { e._v = v; e.classList.toggle('show', !!v); if (!v) this.held.delete(b.id); }
+    }
+  },
+};
+
 // ---- js/input.js ----
 'use strict';
 // Rebindable keyboard + mouse input with gamepad support.
@@ -257,7 +372,7 @@ const DEFAULT_BINDS = {
   map: ['KeyM', 'Tab'], pause: ['Escape', 'KeyP'],
 };
 // standard gamepad mapping: 0 A,1 B,2 X,3 Y,4 LB,5 RB,6 LT,7 RT,8 Back,9 Start,12-15 dpad
-const PAD_BINDS = { attack: [2], ability: [1, 7], dodge: [0], interact: [3], nextStone: [5], prevStone: [4], potion: [6], map: [8], pause: [9] };
+const PAD_BINDS = { attack: [2], ability: [1, 7], dodge: [0], interact: [3], nextStone: [5], prevStone: [4], potion: [6], map: [8], pause: [9], back: [1] };
 
 const Input = {
   binds: JSON.parse(JSON.stringify(DEFAULT_BINDS)),
@@ -310,14 +425,20 @@ const Input = {
   },
   poll() {
     const p = this.pad;
-    p.pb = p.b.slice();
+    p.pb = p.b.slice(); Touch.sync();
     let gp = null;
     try { const gps = navigator.getGamepads ? navigator.getGamepads() : []; for (const g of gps) if (g && g.connected) { gp = g; break; } } catch (e) { }
     if (gp) {
       p.on = true; p.b = gp.buttons.map(b => b.pressed);
       p.lx = gp.axes[0] || 0; p.ly = gp.axes[1] || 0; p.rx = gp.axes[2] || 0; p.ry = gp.axes[3] || 0;
-      if (p.b.some((v, i) => v && !p.pb[i])) this.anyPressed = true;
+      if (p.b.some((v, i) => v && !p.pb[i])) { this.anyPressed = true; Touch.off(); }
     } else p.on = false;
+    if (Touch.on) { // the buttons on the screen work like a gamepad
+      p.on = true; p.b = Array(16).fill(false); p.lx = Touch.x; p.ly = Touch.y; p.rx = p.ry = 0;
+      for (const s of [Touch.held, Touch.hits]) for (const a of s) if (PAD_BINDS[a]) p.b[PAD_BINDS[a][0]] = true;
+      if (p.b.some((v, i) => v && !p.pb[i])) this.anyPressed = true;
+      Touch.hits.clear();
+    }
   },
   endFrame() { this.pc.clear(); this.anyPressed = false; },
   ui(n) {
@@ -346,7 +467,7 @@ const Input = {
     if (c.startsWith('Numpad')) return 'NUM ' + c.slice(6);
     return c.toUpperCase().slice(0, 9);
   },
-  bindLabel(a) { const b = Input.binds[a]; return Input.name(b[0] || b[1]); },
+  bindLabel(a) { if (Touch.on) return { up: 'STICK', attack: 'SWING', ability: 'POWER', dodge: 'ROLL', interact: 'USE', nextStone: 'STONE', prevStone: 'STONE', potion: 'POTION', map: 'MAP', pause: 'MENU' }[a] || ''; const b = Input.binds[a]; return Input.name(b[0] || b[1]); },
   setBind(action, slot, code) {
     // remove duplicates of this code elsewhere so one key does one thing
     for (const k in this.binds) for (let i = 0; i < 2; i++) if (this.binds[k][i] === code) this.binds[k][i] = null;
@@ -366,6 +487,7 @@ const Input = {
   });
   addEventListener('keyup', e => { Input.keys[e.code] = false; });
   addEventListener('mousedown', e => {
+    if (Touch.ghost()) return;
     if (typeof Sound !== 'undefined') Sound.init();
     const code = 'Mouse' + e.button;
     Input.mouse.moveT = performance.now() / 1000;
@@ -374,6 +496,7 @@ const Input = {
   });
   addEventListener('mouseup', e => { Input.keys['Mouse' + e.button] = false; });
   addEventListener('mousemove', e => {
+    if (Touch.ghost()) return;
     const dpr = window.devicePixelRatio || 1, v = Input.view;
     Input.mouse.x = e.clientX; Input.mouse.y = e.clientY;
     Input.mouse.bx = (e.clientX * dpr - v.ox) / v.s;
@@ -4209,18 +4332,18 @@ class Menu {
     if (Input.ui('back')) { Sound.play('back'); if (this.o.onBack) this.o.onBack(); else UI.pop(); }
   }
   draw(c) {
-    const w = this.o.w || 260, lh = 13, h = 36 + this.items.length * lh + (this.o.footer ? 12 : 0);
-    const x = Math.round((480 - w) / 2), y = Math.round(this.o.y ?? (270 - h) / 2);
+    const w = this.o.w || 260, lh = Touch.on ? clamp(Math.floor((this.o.y ? 78 : 222) / this.items.length), 13, 19) : 13, h = 36 + this.items.length * lh + (this.o.footer ? 12 : 0);
+    const x = Math.round((480 - w) / 2), y = Math.round(this.o.y ? Math.min(this.o.y, 270 - h) : (270 - h) / 2);
     if (!this.o.noDim) { c.globalAlpha = .55; c.fillStyle = '#05030a'; c.fillRect(0, 0, 480, 270); c.globalAlpha = 1; }
     panel(c, x, y, w, h);
     Font.center(c, this.title, 240, y + 9, UIC.hi, 1, '#000');
     c.fillStyle = UIC.edge; c.fillRect(x + 12, y + 21, w - 24, 1);
     this.rects = [];
     this.items.forEach((it, i) => {
-      const iy = y + 28 + i * lh;
+      const iy = y + 28 + i * lh + Math.floor((lh - 13) / 2);
       if (it.sep) { this.rects.push(null); return; }
       const sel = i === this.sel, dis = it.disabled && it.disabled();
-      this.rects.push([x + 6, iy - 2, w - 12, lh]);
+      this.rects.push([x + 6, iy - 2 - Math.floor((lh - 13) / 2), w - 12, lh]);
       if (sel) { c.globalAlpha = .6; c.fillStyle = UIC.panel2; c.fillRect(x + 6, iy - 3, w - 12, lh - 1); c.globalAlpha = 1; Font.draw(c, '>', x + 10 + Math.round(Math.sin(this.t * 8)), iy, UIC.hi); }
       const col = dis ? '#4a4258' : sel ? '#ffffff' : UIC.text;
       Font.draw(c, it.label, x + 20, iy, col);
@@ -4267,7 +4390,7 @@ function settingsMenu() {
     { sep: true },
     { label: 'BACK', act: () => UI.pop() },
   ];
-  return new Menu('SETTINGS', items, { w: 300, footer: 'LEFT/RIGHT OR CLICK TO CHANGE' });
+  return new Menu('SETTINGS', items, { w: 300, footer: Touch.on ? 'TAP THE LEFT OR RIGHT ARROW TO CHANGE' : 'LEFT/RIGHT OR CLICK TO CHANGE' });
 }
 
 // ---------- controls / rebinding ----------
@@ -4332,6 +4455,18 @@ class ControlsScreen {
   }
 }
 
+class TouchHelpScreen {
+  constructor() { this.blocks = true; }
+  update() { if (Input.ui('back') || Input.ui('ok') || Input.ui('click')) { UI.pop(); Sound.play('back'); } }
+  draw(c) {
+    c.globalAlpha = .6; c.fillStyle = '#05030a'; c.fillRect(0, 0, 480, 270); c.globalAlpha = 1;
+    panel(c, 60, 24, 360, 222); Font.center(c, 'CONTROLS', 240, 32, UIC.hi, 1, '#000');
+    [['MOVE', 'SLIDE YOUR LEFT THUMB ON THE LEFT SIDE'], ['SWING', 'HIT WITH YOUR STICK'], ['POWER', 'USE THE POWER OF YOUR STONE'], ['ROLL', 'DODGE. NOTHING CAN HURT YOU MID-ROLL'], ['STONE', 'SWITCH TO YOUR NEXT STONE'], ['POTION', 'DRINK A POTION'], ['USE', 'APPEARS NEAR PEOPLE, CHESTS AND DOORS'], ['MAP / MENU', 'TOP LEFT']]
+      .forEach(([a, b], i) => { Font.draw(c, a, 78, 54 + i * 19, UIC.accent); Font.draw(c, b, 160, 54 + i * 19, UIC.text); });
+    Font.center(c, 'POWERS AND SWINGS GO WHERE YOU PUSH THE STICK', 240, 214, UIC.dim); Font.center(c, 'TAP TO GO BACK', 240, 231, UIC.dim);
+  }
+}
+
 // ---------- dialogue ----------
 function say(name, lines, onDone, o = {}) {
   G.dialog = { name, lines: Array.isArray(lines) ? lines : [lines], i: 0, ch: 0, t: 0, onDone, color: o.color || UIC.hi, choices: o.choices || null, csel: 0 };
@@ -4367,7 +4502,7 @@ function drawDialog(c) {
   const done = d.ch >= d.lines[d.i].length;
   if (done && d.choices && d.i === d.lines.length - 1) {
     let cx = x + w - 10; d.crects = [];
-    for (let i = d.choices.length - 1; i >= 0; i--) { const lbl = (d.csel === i ? '> ' : '  ') + d.choices[i].label; cx -= Font.width(lbl) + 12; Font.draw(c, lbl, cx, y + h - 13, d.csel === i ? UIC.hi : UIC.dim); d.crects[i] = [cx - 2, y + h - 16, Font.width(lbl) + 6, 12]; }
+    for (let i = d.choices.length - 1; i >= 0; i--) { const lbl = (d.csel === i ? '> ' : '  ') + d.choices[i].label; cx -= Font.width(lbl) + (Touch.on ? 22 : 12); Font.draw(c, lbl, cx, y + h - 13, d.csel === i ? UIC.hi : UIC.dim); d.crects[i] = [cx - 2, y + h - 16, Font.width(lbl) + 6, 12]; }
   } else if (done && Math.floor(G.t * 3) % 2) Font.draw(c, 'v', x + w - 14, y + h - 12, UIC.hi);
 }
 
@@ -4401,7 +4536,7 @@ function drawHUD(c) {
   panel(c, bx - 2, by - 2, 30, 30, { accent: st.color, alpha: .8 });
   c.globalAlpha = s.stones[s.cur] ? 1 : .3; c.drawImage(Art.IC.gemsBig[s.cur], bx + 8, by + 6); c.globalAlpha = 1;
   if (G.settings.glow && s.stones[s.cur]) { c.globalCompositeOperation = 'lighter'; c.globalAlpha = .45; c.drawImage(Art.glow(st.color), bx - 2, by - 2, 30, 30); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over'; }
-  Font.center(c, Input.bindLabel('ability'), bx + 13, by + 19, UIC.dim);
+  if (!Touch.on) Font.center(c, Input.bindLabel('ability'), bx + 13, by + 19, UIC.dim);
   let gx = bx - 6;
   for (let i = 6; i >= 0; i--) { if (!s.stones[i]) continue; gx -= 7; c.globalAlpha = i === s.cur ? 1 : .55; c.drawImage(Art.IC.gems[i], gx, by + 20); } c.globalAlpha = 1;
   if (G.stoneSwap > 0) { const a = clamp(G.stoneSwap * 2, 0, 1); c.globalAlpha = a; Font.right(c, st.power, bx - 6, by + 4, st.color, 1, '#000'); Font.right(c, st.name, bx - 6, by + 12, UIC.dim, 1, '#000'); c.globalAlpha = 1; }
@@ -4523,7 +4658,7 @@ class MapScreen {
     Font.draw(c, 'BEHEMOTHS ' + Object.keys(s.bosses).length + '/9', sx + 2, y, UIC.text); y += 10;
     Font.draw(c, 'SHRINES ' + Object.keys(s.shrines).length + '/' + G.winfo.shrines.length, sx + 2, y, UIC.text); y += 10;
     Font.draw(c, fmtTime(s.time), sx + 2, y, UIC.dim);
-    Font.center(c, 'SELECT A WAYSTONE AND PRESS ENTER / CLICK TO WARP  -  ' + Input.bindLabel('map') + ' CLOSE', 240, 262, UIC.dim);
+    Font.center(c, Touch.on ? 'TAP A WAYSTONE TO SELECT IT, TAP IT AGAIN TO WARP' : 'SELECT A WAYSTONE AND PRESS ENTER / CLICK TO WARP  -  ' + Input.bindLabel('map') + ' CLOSE', 240, 262, UIC.dim);
   }
 }
 
@@ -4594,7 +4729,7 @@ class TitleScreen {
     items.push({ label: 'NEW GAME', act: () => { if (has) { UI.push(new Menu('OVERWRITE SAVE?', [{ label: 'YES, START OVER', act: () => { UI.pop(); G.newGame(); } }, { label: 'NO', act: () => UI.pop() }], { w: 200 })); } else G.newGame(); } });
     items.push({ label: 'DIFFICULTY', value: () => DIFF[G.newDifficulty ?? 1].name, adj: d => { G.newDifficulty = clamp((G.newDifficulty ?? 1) + d, 0, 2); } });
     items.push({ label: 'SETTINGS', act: () => UI.push(settingsMenu()) });
-    items.push({ label: 'CONTROLS', act: () => UI.push(new ControlsScreen()) });
+    items.push({ label: 'CONTROLS', act: () => UI.push(Touch.on ? new TouchHelpScreen() : new ControlsScreen()) });
     items.push({ label: 'CREDITS', act: () => UI.push(new CreditsScreen(false)) });
     this.menu = new Menu('', items, { w: 200, y: 160, noDim: true });
   }
@@ -4682,7 +4817,7 @@ class JournalScreen {
       }
       if (!shown) Font.draw(c, 'EACH STONE HOLDS A MEMORY. FIND THEM.', x + 12, ly, UIC.dim);
     }
-    Font.center(c, '< LEFT / RIGHT: ' + (this.page ? 'JOURNAL' : 'MEMORIES') + ' >', 240, y + h - 11, UIC.dim);
+    Font.center(c, (Touch.on ? '< SWIPE SIDEWAYS: ' : '< LEFT / RIGHT: ') + (this.page ? 'JOURNAL' : 'MEMORIES') + ' >', 240, y + h - 11, UIC.dim);
   }
 }
 function pauseMenu() {
@@ -4695,7 +4830,7 @@ function pauseMenu() {
     ...(G.mode === 'depths' ? [{ label: 'LEAVE THE DEPTHS', act: () => { UI.clear(); G.boss = null; G.exitDungeon(true); } }] : []),
     { label: 'SAVE GAME', act: () => { G.saveGame(); toast('GAME SAVED'); UI.pop(); } },
     { label: 'SETTINGS', act: () => UI.push(settingsMenu()) },
-    { label: 'CONTROLS', act: () => UI.push(new ControlsScreen()) },
+    { label: 'CONTROLS', act: () => UI.push(Touch.on ? new TouchHelpScreen() : new ControlsScreen()) },
     { label: 'QUIT TO TITLE', act: () => UI.push(new Menu('QUIT? PROGRESS SINCE LAST SAVE IS LOST', [{ label: 'SAVE AND QUIT', act: () => { G.saveGame(); UI.clear(); G.toTitle(); } }, { label: 'QUIT WITHOUT SAVING', act: () => { UI.clear(); G.toTitle(); } }, { label: 'CANCEL', act: () => UI.pop() }], { w: 280 })) },
   ], { w: 220, y: 40 });
   const base = m.draw.bind(m);
@@ -4764,7 +4899,7 @@ function loadSave() {
 }
 
 // ---------- startup ----------
-function resizeScreen() { const dpr = window.devicePixelRatio || 1; scr.width = Math.floor(innerWidth * dpr); scr.height = Math.floor(innerHeight * dpr); scr.style.width = innerWidth + 'px'; scr.style.height = innerHeight + 'px'; }
+function resizeScreen() { const dpr = window.devicePixelRatio || 1; const w = innerWidth, h = innerHeight; scr.style.width = w + 'px'; scr.style.height = h + 'px'; scr.width = Math.floor(w * dpr); scr.height = Math.floor(h * dpr); }
 addEventListener('resize', resizeScreen);
 function initGame() {
   resizeScreen();
@@ -5016,7 +5151,7 @@ function npcTalk(n) {
     case 'mira': case 'tinker':
       say(name, n.id === 'mira' ? ['WELCOME, WELCOME! SHARDS FOR SUPPLIES. FAIR PRICES, MOSTLY.'] : ['HO THERE, STICK-BEARER. I WANDER WHERE THE BEHEMOTHS ROAM. GOOD FOR BUSINESS.'], null, { choices: [{ label: 'SHOP', act: () => UI.push(new ShopScreen(name)) }, { label: 'BYE' }] });
       break;
-    case 'pip': say(name, k <= 1 ? ['WHOA, IS THAT A REAL EMBER STONE?! CAN YOU SET THAT BUSH ON FIRE? CUT GRASS FOR SHARDS, TOO!', 'PRESS ' + Input.bindLabel('nextStone') + ' AND ' + Input.bindLabel('prevStone') + ' TO SWAP STONES, ONCE YOU HAVE MORE. OR USE THE MOUSE WHEEL!'] : ['YOU HAVE ' + k + ' STONES NOW! WHEN I GROW UP I WANT A STICK JUST LIKE YOURS.']); break;
+    case 'pip': say(name, k <= 1 ? ['WHOA, IS THAT A REAL EMBER STONE?! CAN YOU SET THAT BUSH ON FIRE? CUT GRASS FOR SHARDS, TOO!', Touch.on ? 'TAP THE STONE BUTTON TO SWAP STONES, ONCE YOU HAVE MORE!' : 'PRESS ' + Input.bindLabel('nextStone') + ' AND ' + Input.bindLabel('prevStone') + ' TO SWAP STONES, ONCE YOU HAVE MORE. OR USE THE MOUSE WHEEL!'] : ['YOU HAVE ' + k + ' STONES NOW! WHEN I GROW UP I WANT A STICK JUST LIKE YOURS.']); break;
     case 'hilde': say(name, ['THE WELL IN THE SQUARE? IT LEADS TO THE DEPTHS. THEY SHIFT EACH TIME YOU ENTER.', 'EVERY FIFTH FLOOR HOLDS A TREASURE. GO AS DEEP AS YOU DARE.']); break;
     case 'tomas': say(name, s.bosses.tusk ? ['YOU BEAT TUSK?! THE EAST ROAD IS OPEN. BURN THROUGH THE BRAMBLES WITH YOUR EMBER STONE.'] : ['HALT! THE DEN OF EMBERS IS JUST EAST. TUSK THE OLD BOAR LAIRS AT THE BOTTOM. HE\'S A BEHEMOTH NOW.', 'THE DEN IS FULL OF OLD KEEPER TRICKS. BLOCKS, PITS, CRYSTAL SWITCHES. USE YOUR HEAD, KID.']); break;
     case 'ranger': case 'fisher': case 'miner': case 'nomad': case 'hunter': case 'smith': {
@@ -5384,7 +5519,7 @@ function* introCine() {
   yield* cSay('GRANDPA BRAM', ['THEN GO. OLD TUSK HAS MADE THE DEN OF EMBERS HIS LAIR. WAKE THE STONE, AND IT WILL WAKE THE FIRE IN YOU.', 'THERE ARE BENCHES IN THE SQUARE AND IN EVERY SETTLEMENT. SIT A SPELL WHEN YOU\'RE HURT. AND COME HOME NOW AND THEN, YES?']);
   G.camOverride = null; G.lbTarget = 0;
   const b = Input.bindLabel;
-  G.hint = { msg: 'MOVE ' + b('up') + b('left') + b('down') + b('right') + '   SWING ' + b('attack') + '   STONE POWER ' + b('ability') + '   DODGE ' + b('dodge') + '   TALK ' + b('interact') + '   MAP ' + b('map'), t: 0, dur: 9 };
+  G.hint = { msg: Touch.on ? 'SLIDE YOUR LEFT THUMB TO MOVE. SWING, ROLL AND POWER ARE ON THE RIGHT. WALK UP TO PEOPLE AND TAP USE.' : 'MOVE ' + b('up') + b('left') + b('down') + b('right') + '   SWING ' + b('attack') + '   STONE POWER ' + b('ability') + '   DODGE ' + b('dodge') + '   TALK ' + b('interact') + '   MAP ' + b('map'), t: 0, dur: 9 };
   showCard('GREENMEADOW', 'THE VALE OF BEGINNINGS');
   G.curRegion = 0;
   G.saveGame();
@@ -5444,7 +5579,7 @@ function* stoneCine(si) {
   if (MEMORIES[si] && !s.flags['mem' + si]) { s.flags['mem' + si] = 1; s.memories = (s.memories || 0) + 1; yield* cStory(MEMORIES[si]); }
   G.lbTarget = 0;
   toast('MAXIMUM MANA +10', '#6ab0ff');
-  if (si > 0) hintOnce('swap', 'SWITCH STONES WITH [' + Input.bindLabel('prevStone') + '] / [' + Input.bindLabel('nextStone') + '], THE MOUSE WHEEL, OR NUMBER KEYS 1-7.');
+  if (si > 0) hintOnce('swap', Touch.on ? 'TAP STONE TO SWITCH TO YOUR NEXT STONE.' : 'SWITCH STONES WITH [' + Input.bindLabel('prevStone') + '] / [' + Input.bindLabel('nextStone') + '], THE MOUSE WHEEL, OR NUMBER KEYS 1-7.');
   if (crafted) { G.map.set(14, 12, T.EXITWARP); G.map.set(15, 12, T.EXITWARP); s.templesDone[G.dungeon.id] = true; hintOnce('warp', 'STEP INTO THE LIGHT TO RETURN TO THE SURFACE.'); }
   else solveRoom();
   G.saveGame();
@@ -5478,7 +5613,7 @@ function* endingCine() {
   // beam clash
   G.clash = { v: .45, t: 0 };
   Music.play('final', { bpm: 160 });
-  G.hint = { msg: 'MASH [' + Input.bindLabel('attack') + '] TO OVERPOWER HIS FINAL BEAM!', t: 0, dur: 4 };
+  G.hint = { msg: Touch.on ? 'TAP THE SCREEN FAST TO OVERPOWER HIS FINAL BEAM!' : 'MASH [' + Input.bindLabel('attack') + '] TO OVERPOWER HIS FINAL BEAM!', t: 0, dur: 4 };
   while (G.clash.v < 1) {
     const dt = (yield) || .016; G.clash.t += dt;
     G.clash.v -= dt * (.09 + Math.min(G.clash.t, 10) * .004);
@@ -5669,7 +5804,7 @@ function drawStory(c) {
   const a = clamp(Math.min(st.t * 1.5, 1), 0, 1); c.globalAlpha = a;
   Font.wrap(st.lines[st.i] || '', 380).forEach((l, i) => Font.center(c, l, 240, 150 + i * 12, '#efe6ff'));
   c.globalAlpha = 1;
-  if (st.t > .6 && Math.floor(G.t * 2) % 2) Font.center(c, 'PRESS ANY KEY', 240, 236, '#5a4a70');
+  if (st.t > .6 && Math.floor(G.t * 2) % 2) Font.center(c, Touch.on ? 'TAP' : 'PRESS ANY KEY', 240, 236, '#5a4a70');
 }
 function drawClash(c) {
   const v = G.clash.v, mid = 60 + v * 360;
@@ -5679,7 +5814,7 @@ function drawClash(c) {
   c.globalCompositeOperation = 'lighter'; c.drawImage(Art.glow('#ffffff'), mid - 30, 80, 60, 60); c.globalCompositeOperation = 'source-over';
   c.globalAlpha = 1;
   Font.center(c, 'OVERPOWER THE HOLLOW KING!', 240, 130, '#ffde7a', 1, '#000');
-  if (Math.floor(G.t * 4) % 2 || G.clash.hit > 0) Font.center(c, 'MASH [' + Input.bindLabel('attack') + '] OR ANY KEY!', 240, 144, G.clash.hit > 0 ? '#ffffff' : '#c8b88a', 1, '#000');
+  if (Math.floor(G.t * 4) % 2 || G.clash.hit > 0) Font.center(c, Touch.on ? 'TAP AS FAST AS YOU CAN!' : 'MASH [' + Input.bindLabel('attack') + '] OR ANY KEY!', 240, 144, G.clash.hit > 0 ? '#ffffff' : '#c8b88a', 1, '#000');
 }
 function drawScene(c, ox, oy, lights) {
   const m = G.map, time = G.t;
@@ -5814,8 +5949,8 @@ function present() {
   const mode = G.settings ? G.settings.scaling : 0;
   let dw, dh;
   const fit = Math.min(W / BW, H / BH);
-  if (mode === 0) { const s = fit >= 1 ? Math.floor(fit) : fit; dw = BW * s; dh = BH * s; }
-  else if (mode === 1) { dw = BW * fit; dh = BH * fit; }
+  if (mode === 0 && !Touch.on) { const s = fit >= 1 ? Math.floor(fit) : fit; dw = BW * s; dh = BH * s; }
+  else if (mode <= 1) { dw = BW * fit; dh = BH * fit; }
   else { dw = W; dh = H; }
   const ox = Math.floor((W - dw) / 2), oy = Math.floor((H - dh) / 2);
   sctx.drawImage(buf, 0, 0, BW, BH, ox, oy, dw, dh);
@@ -5827,6 +5962,41 @@ function present() {
     g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.45)'); sctx.fillStyle = g; sctx.fillRect(ox, oy, dw, dh);
   }
 }
+
+// ---------- phone and tablet controls (js/touch.js) ----------
+Touch.init({
+  font: '"Courier New",monospace', wake: () => Sound.init(),
+  mode: () => UI.stack.length || G.dialog || G.story || G.cine || !G.save || !G.player || G.player.state === 'dead' ? 'menu' : 'play',
+  tap(cx, cy) {
+    const dpr = window.devicePixelRatio || 1, v = Input.view, M = Input.mouse;
+    let x = (cx * dpr - v.ox) / v.s, y = (cy * dpr - v.oy) / (v.sy || v.s);
+    // a finger is wide: move the tap to the nearest thing that can be tapped
+    const snap = (rects, far) => {
+      let best = null, d = far;
+      for (const q of rects || []) { const r = q && (q.r || q); if (!r) continue; const e = Math.hypot(Math.max(r[0] - x, 0, x - r[0] - r[2]), Math.max(r[1] - y, 0, y - r[1] - r[3])); if (e < d) { best = r; d = e; } }
+      if (best) { x = clamp(x, best[0] + 1, best[0] + best[2] - 1); y = clamp(y, best[1] + 1, best[1] + best[3] - 1); }
+      return !!best;
+    };
+    const top = UI.top(), d = G.dialog;
+    if (top) snap(top.rects || (top.m || top.menu || {}).rects, 9);
+    else if (d && d.choices && d.i === d.lines.length - 1 && d.ch >= d.lines[d.i].length && !snap(d.crects, 14)) return; // a miss must not choose for you
+    M.bx = x; M.by = y; M.inside = true; M.moveT = performance.now() / 1000;
+    Input.pc.add('Mouse0'); Input.anyPressed = true; if (!top) Input.pc.add('Enter');
+  },
+  swipe(d) { if (UI.stack.length && !(UI.top() instanceof Menu) && !(UI.top() instanceof TitleScreen)) Input.pc.add('Arrow' + d[0].toUpperCase() + d.slice(1)); },
+  buttons: [
+    { id: 'attack', label: 'SWING', s: 1.5, r: .25, b: .3 },
+    { id: 'dodge', label: 'ROLL', s: 1.1, r: 1.95, b: .2 },
+    { id: 'ability', label: 'POWER', s: 1.1, r: 1.6, b: 1.4 },
+    { id: 'nextStone', label: 'STONE', s: 1, r: .4, b: 1.95, show: m => m === 'play' && ownedStones().length > 1 },
+    { id: 'potion', label: 'POTION', s: 1.12, r: 1.45, b: 2.62, show: m => m === 'play' && G.save.potions > 0 },
+    { id: 'interact', label: 'USE', s: 1.1, r: 3.2, b: .55, show: m => m === 'play' && !!G.prompt },
+    { id: 'pause', label: 'MENU', s: .72, w: 1, l: .2, y: '25%', sq: true },
+    { id: 'map', label: 'MAP', s: .72, w: 1, l: 1.3, y: '25%', sq: true },
+    { id: 'back', label: 'X', s: .85, r: .15, top: .12, sq: true, show: m => m === 'menu' && !!UI.top() && !(UI.top() instanceof TitleScreen) && !(UI.top() instanceof DeathScreen) },
+    { id: 'full', label: 'FULL SCREEN', s: .72, w: 1.9, l: .2, b: .2, sq: true, show: () => !!UI.top() && !G.dialog },
+  ],
+});
 
 // ---------- loop ----------
 let lastT = performance.now(), fpsAcc = 0, fpsN = 0;

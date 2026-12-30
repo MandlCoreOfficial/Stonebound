@@ -15,7 +15,7 @@ Or download it:
 2. Under **Assets**, download **Stonebound.html**.
 3. Double-click it. The game opens in your browser (Chrome, Edge or Firefox). There is nothing to install, and it works without internet.
 
-You need a keyboard or a gamepad. There are no touch controls.
+Play with a keyboard, a gamepad or a touchscreen. On a phone, play in the browser and turn it sideways.
 
 ## Your progress
 
@@ -35,6 +35,8 @@ The website and the downloaded file keep separate saves.
 | Drink potion | H or C | LT |
 | Map | M or Tab | Back |
 | Pause | Esc or P | Start |
+
+On a touchscreen, the buttons appear on the screen: slide your left thumb to move, and tap things in menus.
 
 You can change the keys in **Controls** on the title screen.
 If you see black borders, set **Settings > Display scaling** to **Fit screen**.
